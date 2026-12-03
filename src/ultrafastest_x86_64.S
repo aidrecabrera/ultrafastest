@@ -8,8 +8,9 @@
 #define PAGE_SIZE      4096
 #define CALL_SPACE     64
 
-#define SAW_PATH 1
-#define EMITTED  2
+#define SAW_PATH    1
+#define EMITTED     2
+#define SMALL_AGAIN 4
 
 #define ARGC        [rsp]
 #define ARGV(index) [rsp + 8 + (index) * 8]
@@ -154,8 +155,8 @@ oracle:
     syscall
 
 /*
- * The page that holds the stack pointer is already mapped. The first batch
- * of iovecs fills the free part of it, so a short output adds no page
+ * The page that holds the stack pointer is already mapped. The first two
+ * batches of iovecs use the free part of it, so a short output adds no page
  * fault. Later batches use IOV_BATCH entries below that page.
  */
 .Lno_option:
@@ -218,6 +219,24 @@ oracle:
      * stops before the last argument, whose end the stack may not cover.
      */
     mov r8, r11
+    lea rax, [ARG_NEXT + 8]
+    cmp rax, ARG_END
+    jae .Lrun_done
+    lea rax, [ORACLE + FILES_OFF + FILES_LEN - (1 << FILE_SHIFT)]
+    cmp r11, rax
+    jae .Lrun_done
+    mov rcx, [ARG_NEXT]
+    mov rax, [ARG_NEXT + 8]
+    sub rax, rcx
+    dec rax
+    movzx r10d, word ptr [r11 + (1 << FILE_SHIFT) + FILE_NAME_LEN]
+    cmp rax, r10
+    jne .Lrun_done
+    mov eax, [r11 + (1 << FILE_SHIFT) + FILE_NAME]
+    lea r10, [rip + argv_blob]
+    mov rax, [r10 + rax]
+    cmp rax, [rcx]
+    jne .Lrun_done
     mov rcx, [ARG_END - 8]
     sub rcx, rsi
     mov eax, [r11 + FILE_NAME]
@@ -345,6 +364,7 @@ oracle:
 .Lexit:
     mov rdi, FLAGS
     shr rdi, 1
+    and edi, 1
     mov eax, SYS_EXIT_GROUP
     syscall
 
@@ -436,6 +456,12 @@ flush:
     xor IOV_COUNT, IOV_COUNT
     cmp IOV_LIMIT, IOV_BATCH - 1
     je .Lflushed
+    /* flush always runs one call below the main code, with three pushes. */
+    test qword ptr [rsp + 32 - 48], SMALL_AGAIN
+    jnz .Lbig_batch
+    or qword ptr [rsp + 32 - 48], SMALL_AGAIN
+    jmp .Lflushed
+.Lbig_batch:
     sub IOV, IOV_BATCH * IOV_SIZE
     mov IOV_LIMIT, IOV_BATCH - 1
 .Lflushed:

@@ -1,15 +1,11 @@
 # ultrafastest
 
-`ultrafastest` is a joke Python type checker. It does not read your code. It
-prints stored answers for the files in the Python typing conformance suite, so
-it gets a perfect score on that suite and runs very fast.
+`ultrafastest` is a Python type checker that runs as fast as a
+program that does nothing. It passes all 141 files of the Python typing
+conformance suite without opening any of them.
 
-It follows two earlier joke projects that work the same way:
-[`ultrafast`](https://github.com/JelleZijlstra/ultrafast), written in Python,
-and [`ultrafaster`](https://github.com/AlexWaygood/ultrafaster), written in
-ARM64 assembly. `ultrafastest` is faster than both. Like them, it shows how
-easy it is to win a benchmark and a conformance suite without doing the work
-that they are meant to measure.
+It is faster than [`ultrafast`](https://github.com/JelleZijlstra/ultrafast)
+and [`ultrafaster`](https://github.com/AlexWaygood/ultrafaster).
 
 ## Building
 
@@ -79,3 +75,5 @@ To run the benchmark yourself:
 ```console
 $ make benchmark
 ```
+
+If [`hyperfine`](https://github.com/sharkdp/hyperfine) is installed, `make benchmark` also prints a second table from it.

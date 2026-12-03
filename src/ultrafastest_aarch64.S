@@ -28,8 +28,9 @@
 #define IOV_SIZE  16
 #define PAGE_SIZE 4096
 
-#define SAW_PATH_BIT 0
-#define EMITTED_BIT  1
+#define SAW_PATH_BIT    0
+#define EMITTED_BIT     1
+#define SMALL_AGAIN_BIT 2
 
 #define ARGC      x0
 #define ARGV      x1
@@ -175,8 +176,8 @@ oracle:
     SYSCALL
 
 /*
- * The page that holds the stack pointer is already mapped. The first batch
- * of iovecs fills the free part of it, so a short output adds no page
+ * The page that holds the stack pointer is already mapped. The first two
+ * batches of iovecs use the free part of it, so a short output adds no page
  * fault. Later batches use IOV_BATCH entries below that page.
  */
 .Lno_option:
@@ -236,6 +237,24 @@ oracle:
      * order match those bytes, so one comparison covers the whole run. It
      * stops before the last argument, whose end the stack may not cover.
      */
+    add x5, ARG_NEXT, #8
+    cmp x5, ARG_END
+    b.hs .Lrun_done
+    adr x5, oracle + FILES_OFF + FILES_LEN - (1 << FILE_SHIFT)
+    cmp x14, x5
+    b.hs .Lrun_done
+    ldp x10, x5, [ARG_NEXT]
+    sub x5, x5, x10
+    sub x5, x5, #1
+    ldrh w13, [x14, #((1 << FILE_SHIFT) + FILE_NAME_LEN)]
+    cmp x5, x13
+    b.ne .Lrun_done
+    ldr w13, [x14, #((1 << FILE_SHIFT) + FILE_NAME)]
+    adr x11, argv_blob
+    ldr x13, [x11, x13]
+    ldr x5, [x10]
+    cmp x5, x13
+    b.ne .Lrun_done
     ldur x10, [ARG_END, #-8]
     sub x10, x10, x9
     ldr w11, [x14, #FILE_NAME]
@@ -446,6 +465,10 @@ flush:
     mov IOV_COUNT, #0
     cmp IOV_LIMIT, #(IOV_BATCH - 1)
     b.eq .Lflushed
+    tbnz FLAGS, #SMALL_AGAIN_BIT, .Lbig_batch
+    orr FLAGS, FLAGS, #(1 << SMALL_AGAIN_BIT)
+    ret
+.Lbig_batch:
     sub IOV, IOV, #(IOV_BATCH * IOV_SIZE)
     mov IOV_LIMIT, #(IOV_BATCH - 1)
 .Lflushed:

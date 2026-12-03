@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
+import statistics
 import subprocess
 import tempfile
 from pathlib import Path
@@ -41,7 +43,10 @@ def main() -> int:
     if arguments.print_args:
         print("check", *names.split(), sep="\n")
         return 0
-    command = ["hyperfine", "-N", "-i", "--style", "none",
+    if shutil.which("hyperfine") is None:
+        print("hyperfine is not installed; skipping its table")
+        return 0
+    command = ["hyperfine", "-N", "-i", "--style", "basic",
                "--warmup", str(arguments.warmup), "--runs", str(arguments.runs)]
     labels = []
     for spec in arguments.executables:
@@ -52,20 +57,28 @@ def main() -> int:
         labels.append(name)
 
     with tempfile.NamedTemporaryFile(suffix=".json") as export:
-        subprocess.run(command + ["--export-json", export.name], cwd=root / "tests",
-                       check=True, stdout=subprocess.DEVNULL)
+        summary = subprocess.run(command + ["--export-json", export.name], cwd=root / "tests",
+                                 check=True, capture_output=True, text=True).stdout
         data = json.load(open(export.name))
     if arguments.json:
         arguments.json.write_text(json.dumps(data))
+
+    results = data["results"]
+    for result in results:
+        if "median" not in result and "times" in result:
+            result["median"] = statistics.median(result["times"])
+    if not all({"median", "min", "mean", "stddev"} <= result.keys() for result in results):
+        print(summary, end="")
+        print("This hyperfine does not report medians; the summary above is its own.")
+        return 0
     width = max(map(len, labels))
     print(f"{'':<{width}}  {'median':>8}  {'min':>8}  {'mean':>8}  {'stddev':>8}  (ms, {arguments.runs} runs)")
-    for result in data["results"]:
+    for label, result in zip(labels, results):
         print(
-            f"{result['command']:<{width}}  {result['median']*1e3:8.4f}  {result['min']*1e3:8.4f}"
+            f"{label:<{width}}  {result['median']*1e3:8.4f}  {result['min']*1e3:8.4f}"
             f"  {result['mean']*1e3:8.4f}  {result['stddev']*1e3:8.4f}"
         )
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())
