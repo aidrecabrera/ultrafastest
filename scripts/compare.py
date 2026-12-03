@@ -70,6 +70,14 @@ def cases(names: list[str]) -> list[tuple[str, list[str]]]:
         ("unknown option and file", ["--color=never", "generics_basic.py"]),
         ("check later", ["generics_basic.py", "check", "check"]),
         ("checkx", ["checkx", "chec"]),
+        ("all 141 names as ./paths, three times", [*("./" + n for n in names)] * 3),
+        ("directories of every depth", ["d/" * (i % 23) + n for i, n in enumerate(names)]),
+        ("bare and prefixed in turn", [("x/" if i % 2 else "") + n for i, n in enumerate(names)]),
+        ("bare names, every other", names[::2]),
+        ("bare names, pairs swapped", [n for pair in zip(names[1::2], names[::2]) for n in pair]),
+        (". between names", [names[0], ".", names[1], ".", names[-1]]),
+        ("near names", [m for n in names for m in (n[:-1] + "x", "x" + n[1:], n[:8], n + n)]),
+        ("dot paths", ["./.", "..", ".x", "x/.", "/."]),
     ]
 
 

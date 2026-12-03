@@ -43,21 +43,26 @@ PASS: 141 of 141 files conform (100%; 1042 diagnostic lines)
 
 ## Speed
 
-`ultrafastest` finishes 4.5 times sooner than `ultrafaster`. It takes about the
+`ultrafastest` finishes about 4 times sooner than `ultrafaster`. It takes the
 same time as a program that starts and exits without doing anything.
 
 | checker | median | minimum |
 | --- | ---: | ---: |
-| ultrafastest | 0.270 ms | 0.236 ms |
-| ultrafaster | 1.215 ms | 1.072 ms |
-| ultrafast | 12.867 ms | 11.956 ms |
-| empty program | 0.274 ms | 0.240 ms |
+| ultrafastest | 0.338 ms | 0.235 ms |
+| ultrafaster | 1.463 ms | 1.092 ms |
+| ultrafast | 15.743 ms | 12.788 ms |
+| empty program | 0.340 ms | 0.238 ms |
 
 The test machine was a Linux virtual machine with 4 virtual CPUs of a
 2.30 GHz Intel Xeon, and Python 3.13. The benchmark script came from
 `ultrafaster`. Each program checked the same 141 files 30 times after a
 warm-up, and the output went to `/dev/null`. The table shows the median run
-and the fastest run of each program.
+and the fastest run of each program. On this machine the medians change by up
+to 50% from one run of the script to the next.
+
+A more careful timer, which runs the programs in turn many thousands of times,
+puts `ultrafastest` 0.5 µs above the empty program. An empty program that
+makes the same `write` call is 0.4 µs above it.
 
 Two details affect these numbers:
 
@@ -65,8 +70,9 @@ Two details affect these numbers:
   comes from a line-by-line translation of its assembly code to x86_64.
 - The benchmark always uses the same command line. When `ultrafastest` gets
   exactly that command line, it prints all of its output with one system call.
+  Any other command line takes about 1.5 µs longer.
 
-`NOTES.md` explains both details and the other measurements.
+`NOTES.md` explains these details and the other measurements.
 
 To run the benchmark yourself:
 

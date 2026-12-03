@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build src/oracle.bin and src/oracle.inc from a typing conformance checkout."""
+"""Build src/oracle.bin, src/suite.bin and src/oracle.inc from a typing conformance checkout."""
 
 from __future__ import annotations
 
@@ -23,7 +23,9 @@ VERSION_TEXT = f"{CODE} {VERSION}\n"
 HASH_BITS = 11
 HASH_MULT = 0x9E3779B97F4A7C15
 MASK64 = (1 << 64) - 1
-FILE_ENTRY = struct.Struct("<IIIHH")
+FILE_ENTRY = struct.Struct("<IIIIIHH8x")
+MIN_NAME_LEN = 16
+MAX_NAME_LEN = 48
 
 
 def answers_from_conformance(root: Path) -> dict[str, tuple[int, ...]]:
@@ -69,10 +71,18 @@ def answers_from_ultrafast(source: Path) -> dict[str, tuple[int, ...]]:
     raise ValueError(f"CONFORMANCE_ERRORS was not found in {source}")
 
 
+def hashed_words(name: bytes) -> tuple[int, ...]:
+    return tuple(
+        int.from_bytes(name[start : start + 8], "little")
+        for start in (0, 8, len(name) - 16, len(name) - 8)
+    )
+
+
 def basename_hash(name: bytes, seed: int) -> int:
     h = seed
-    for byte in name:
-        h = ((h ^ byte) * HASH_MULT) & MASK64
+    for index, word in enumerate(hashed_words(name)):
+        h ^= word ^ (len(name) if index == 3 else 0)
+        h = (h * HASH_MULT) & MASK64
     return h >> (64 - HASH_BITS)
 
 
@@ -84,46 +94,42 @@ def find_seed(names: list[bytes]) -> int:
     raise RuntimeError("no perfect hash seed found; raise HASH_BITS")
 
 
-def build(answers: dict[str, tuple[int, ...]]) -> tuple[bytes, dict[str, int]]:
+def build(answers: dict[str, tuple[int, ...]]) -> tuple[bytes, bytes, dict[str, int]]:
     names = sorted(answers)
     encoded = [name.encode() for name in names]
     for name in encoded:
-        if b"/" in name or b"\0" in name or not name:
+        if b"/" in name or b"\0" in name or not MIN_NAME_LEN <= len(name) <= MAX_NAME_LEN:
             raise ValueError(f"unusable basename {name!r}")
-        if len(name) > 0xFFFF:
-            raise ValueError("name too long")
+    if len({(len(name), hashed_words(name)) for name in encoded}) != len(encoded):
+        raise ValueError("two names share their length and hashed words")
+    if len(names) > 255:
+        raise ValueError("too many files for u8 slots")
 
     suite = bytearray()
     lens = bytearray()
-    first_suffix: list[int] = []
-    len_offsets: list[int] = []
+    slices: list[tuple[int, int, int]] = []
     for name, raw in zip(names, encoded):
-        len_offsets.append(len(lens))
-        first_suffix.append(len(suite) + len(raw))
+        start = len(suite)
         for line in answers[name]:
             suffix = f":{line}{SUFFIX}".encode()
             if len(suffix) > 255:
                 raise ValueError("suffix too long")
             suite += raw + suffix
             lens.append(len(suffix))
+        slices.append((start, len(suite) - start, len(lens) - len(answers[name])))
 
     argv_strings = [b"check", *encoded]
     argv_blob = b"".join(s + b"\0" for s in argv_strings)
-    arg_offsets: list[int] = []
-    position = 0
-    for s in argv_strings:
-        arg_offsets.append(position)
-        position += len(s) + 1
-    if arg_offsets[-1] > 0xFFFF:
-        raise ValueError("command line too long for u16 offsets")
-    name_offsets = arg_offsets[1:]
+    name_offsets = []
+    position = len(b"check\0")
+    for raw in encoded:
+        name_offsets.append(position)
+        position += len(raw) + 1
 
     seed = find_seed(encoded)
     slots = bytearray(1 << HASH_BITS)
     for index, name in enumerate(encoded):
         slots[basename_hash(name, seed)] = index + 1
-    if len(names) > 255:
-        raise ValueError("too many files for u8 slots")
 
     blob = bytearray()
     equ: dict[str, int] = {}
@@ -135,34 +141,42 @@ def build(answers: dict[str, tuple[int, ...]]) -> tuple[bytes, dict[str, int]]:
         equ[f"{label}_LEN"] = len(data)
         blob.extend(data)
 
+    place("ARGV", argv_blob, 16)
     place("HASH_PARAMS", struct.pack("<QQ", seed, HASH_MULT), 16)
     place("FILES", bytes(FILE_ENTRY.size * len(names)), 16)
     place("SLOTS", bytes(slots), 16)
-    place("ARGOFFS", struct.pack(f"<{len(arg_offsets)}H", *arg_offsets), 16)
+    place("LENS", bytes(lens))
     place("HELP", HELP.encode())
     place("VERSION", VERSION_TEXT.encode())
-    place("ARGV", argv_blob, 16)
-    place("LENS", bytes(lens))
-    place("SUITE", bytes(suite), 16)
 
     for index, (name, raw) in enumerate(zip(names, encoded)):
+        start, length, first_len = slices[index]
         FILE_ENTRY.pack_into(
             blob,
             equ["FILES_OFF"] + FILE_ENTRY.size * index,
             equ["ARGV_OFF"] + name_offsets[index],
-            equ["SUITE_OFF"] + first_suffix[index],
-            equ["LENS_OFF"] + len_offsets[index],
+            start,
+            length,
+            start + len(raw),
+            equ["LENS_OFF"] + first_len,
             len(answers[name]),
             len(raw),
         )
 
     equ["NFILES"] = len(names)
     equ["NDIAGNOSTICS"] = len(lens)
+    equ["SUITE_LEN"] = len(suite)
     equ["FAST_ARGC"] = len([b"ultrafastest", *argv_strings])
-    equ["FAST_LAST_OFF"] = arg_offsets[-1]
+    equ["FAST_LAST_OFF"] = len(argv_blob) - len(argv_strings[-1] + b"\0")
     equ["FAST_LAST_LEN"] = len(argv_strings[-1] + b"\0")
     equ["HASH_SHIFT"] = 64 - HASH_BITS
-    equ.update(FILE_NAME=0, FILE_SUFFIX=4, FILE_LENS=8, FILE_COUNT=12, FILE_NAME_LEN=14)
+    equ["MIN_NAME_LEN"] = MIN_NAME_LEN
+    equ["MAX_NAME_LEN"] = MAX_NAME_LEN
+    equ["FILE_SHIFT"] = FILE_ENTRY.size.bit_length() - 1
+    equ.update(
+        FILE_NAME=0, FILE_SLICE=4, FILE_SLICE_LEN=8, FILE_SUFFIX=12,
+        FILE_LENS=16, FILE_COUNT=20, FILE_NAME_LEN=22,
+    )
     for name, text in (
         ("CHECK", b"check\0"),
         ("DOT", b".\0"),
@@ -174,7 +188,7 @@ def build(answers: dict[str, tuple[int, ...]]) -> tuple[bytes, dict[str, int]]:
     ):
         equ[f"WORD_{name}"] = int.from_bytes(text, "little")
         equ[f"WORD_{name}_MASK"] = (1 << (8 * len(text))) - 1
-    return bytes(blob), equ
+    return bytes(blob), bytes(suite), equ
 
 
 def main() -> int:
@@ -198,10 +212,11 @@ def main() -> int:
         if {k: tuple(v) for k, v in frozen.items()} != answers:
             raise SystemExit("answers differ from ultrafast's frozen oracle")
 
-    blob, equ = build(answers)
+    blob, suite, equ = build(answers)
     out = arguments.output_dir
     out.mkdir(parents=True, exist_ok=True)
     (out / "oracle.bin").write_bytes(blob)
+    (out / "suite.bin").write_bytes(suite)
     lines = [
         "/* Generated by scripts/generate_oracle.py; do not edit manually. */",
         "/* Source: python/typing conformance suite */",
@@ -209,9 +224,9 @@ def main() -> int:
     lines += [f".equ {name}, {value}" for name, value in equ.items()]
     (out / "oracle.inc").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(
-        f"Generated {out / 'oracle.bin'} ({len(blob)} bytes): "
-        f"{equ['NFILES']} files, {equ['NDIAGNOSTICS']} diagnostic lines, "
-        f"suite {equ['SUITE_LEN']} bytes"
+        f"Generated {out / 'oracle.bin'} ({len(blob)} bytes) and "
+        f"{out / 'suite.bin'} ({len(suite)} bytes): "
+        f"{equ['NFILES']} files, {equ['NDIAGNOSTICS']} diagnostic lines"
     )
     return 0
 

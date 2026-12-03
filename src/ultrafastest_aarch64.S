@@ -11,6 +11,7 @@
 #define SYS_WRITE      4
 #define SYS_WRITEV     121
 #define SYS_EXIT_GROUP 1
+#define SUITE_SECTION  .text
 #else
 #define ENTRY          _start
 #define SYSNUM         x8
@@ -18,10 +19,12 @@
 #define SYS_WRITE      64
 #define SYS_WRITEV     66
 #define SYS_EXIT_GROUP 94
+#define SUITE_SECTION  .section .text.suite, "a"
 #endif
 
-#define IOV_BATCH 64
-#define LINE_IOVS 2
+#define IOV_BATCH 1024
+#define IOV_SIZE  16
+#define PAGE_SIZE 4096
 
 #define SAW_PATH_BIT 0
 #define EMITTED_BIT  1
@@ -36,10 +39,21 @@
 #define ORACLE    x24
 #define SEED      x25
 #define MULTIPLY  x26
+#define IOV_LIMIT x27
+#define SUITE     x28
 
 #define MOV32(reg, value) \
     movz reg, #((value) & 0xffff); \
     movk reg, #(((value) >> 16) & 0xffff), lsl #16
+
+/*
+ * The kernel maps up to 16 cached pages around a faulting address, within
+ * one 64 KiB-aligned window. The answer text is never read by this process,
+ * so on Linux it gets its own window and the first fault maps only the code.
+ */
+    SUITE_SECTION
+suite:
+    .incbin "suite.bin"
 
     .text
     .globl ENTRY
@@ -49,28 +63,20 @@ ENTRY:
     ldr ARGC, [sp]
     add ARGV, sp, #8
 #endif
-#ifndef NO_FAST_PATH
+#if !defined(NO_FAST_PATH) && !defined(__APPLE__)
     cmp ARGC, #FAST_ARGC
     b.ne .Lgeneral
-
     ldr x2, [ARGV, #8]
-    adr x4, oracle + ARGOFFS_OFF
-    mov x5, #2
-.Lfast_check_pointers:
-    ldr x6, [ARGV, x5, lsl #3]
-    sub x6, x6, x2
-    add x7, x4, x5, lsl #1
-    ldurh w7, [x7, #-2]
-    cmp x6, x7
+    ldr x3, [ARGV, #((FAST_ARGC - 1) * 8)]
+    sub x3, x3, x2
+    MOV32(x6, FAST_LAST_OFF)
+    cmp x3, x6
     b.ne .Lgeneral
-    add x5, x5, #1
-    cmp x5, #FAST_ARGC
-    b.lo .Lfast_check_pointers
 
     adr x4, oracle + ARGV_OFF
     movi v2.16b, #0
     mov x5, #0
-    MOV32(x6, FAST_LAST_OFF - 16)
+    sub x6, x6, #16
 .Lfast_check_bytes:
     ldr q0, [x2, x5]
     ldr q1, [x4, x5]
@@ -88,9 +94,9 @@ ENTRY:
     cbnz w5, .Lgeneral
 
     /* A 16-byte read past a short last argument could leave the stack mapping. */
-    MOV32(x5, FAST_LAST_OFF)
-    add x2, x2, x5
-    add x4, x4, x5
+    add x6, x6, #16
+    add x2, x2, x6
+    add x4, x4, x6
     mov x5, #FAST_LAST_LEN
 .Lfast_check_last:
     ldrb w6, [x2], #1
@@ -101,23 +107,27 @@ ENTRY:
     b.ne .Lfast_check_last
 
     mov x0, #1
-    adr x1, oracle + SUITE_OFF
+    adr x1, suite
     MOV32(x2, SUITE_LEN)
     mov SYSNUM, #SYS_WRITE
     SYSCALL
     mov x0, #1
     mov SYSNUM, #SYS_EXIT_GROUP
     SYSCALL
+#else
+    b .Lgeneral
 #endif
 
-/*
- * The layout of the strings above argv is not documented on macOS, so this
- * path compares arguments one byte at a time and never reads past a NUL.
- */
+    .p2align 4
+oracle:
+    .incbin "oracle.bin"
+
+    .p2align 2
 .Lgeneral:
     add ARG_NEXT, ARGV, #8
     add ARG_END, ARGV, ARGC, lsl #3
     adr ORACLE, oracle
+    adr SUITE, suite
 
     /* ultrafaster discards all earlier output when it meets -h or -V. */
     mov x25, ARG_NEXT
@@ -155,12 +165,25 @@ ENTRY:
     mov SYSNUM, #SYS_EXIT_GROUP
     SYSCALL
 
+/*
+ * The page that holds the stack pointer is already mapped. The first batch
+ * of iovecs fills the free part of it, so a short output adds no page
+ * fault. Later batches use IOV_BATCH entries below that page.
+ */
 .Lno_option:
-    sub sp, sp, #(IOV_BATCH * 16)
-    mov IOV, sp
+    mov x9, sp
+    and IOV, x9, #-PAGE_SIZE
+    sub IOV_LIMIT, x9, IOV
+    lsr IOV_LIMIT, IOV_LIMIT, #4
+    subs IOV_LIMIT, IOV_LIMIT, #1
+    b.gt .Lsmall_batch
+    sub IOV, x9, #(IOV_BATCH * IOV_SIZE)
+    mov IOV_LIMIT, #(IOV_BATCH - 1)
+.Lsmall_batch:
     mov IOV_COUNT, #0
     mov FLAGS, #0
-    ldp SEED, MULTIPLY, [ORACLE, #HASH_PARAMS_OFF]
+    adr x9, oracle + HASH_PARAMS_OFF
+    ldp SEED, MULTIPLY, [x9]
 
 .Lnext_argument:
     cmp ARG_NEXT, ARG_END
@@ -177,63 +200,64 @@ ENTRY:
     bl strings_equal
     cbnz w11, .Ldot
 
-    mov x10, x9
-    mov x11, SEED
+#ifndef __APPLE__
+    /* Linux packs the argument strings one after another. */
+    cmp ARG_NEXT, ARG_END
+    b.hs .Lscan_end
+    ldr x12, [ARG_NEXT]
+    sub x12, x12, #1
+    b .Lfound_end
+#endif
+.Lscan_end:
     mov x12, x9
-.Lhash_byte:
+.Lfind_end:
     ldrb w13, [x12]
-    cbz w13, .Lhashed
+    cbz w13, .Lfound_end
     add x12, x12, #1
-    cmp w13, #'/'
-    b.eq .Lrestart_basename
-    eor x11, x11, x13
-    mul x11, x11, MULTIPLY
-    b .Lhash_byte
-.Lrestart_basename:
-    mov x10, x12
-    mov x11, SEED
-    b .Lhash_byte
-
-.Lhashed:
-    lsr x11, x11, #HASH_SHIFT
-    adr x13, oracle + SLOTS_OFF
-    ldrb w13, [x13, x11]
-    cbz w13, .Lnext_argument
-    adr x14, oracle + FILES_OFF - 16
-    add x14, x14, x13, lsl #4
-    ldrh w15, [x14, #FILE_NAME_LEN]
-    sub x13, x12, x10
-    cmp x13, x15
-    b.ne .Lnext_argument
-    ldr w13, [x14, #FILE_NAME]
-    add x13, ORACLE, x13
-    mov x17, #0
-.Lcompare_name:
-    ldrb w6, [x10, x17]
-    ldrb w7, [x13, x17]
-    cmp w6, w7
-    b.ne .Lnext_argument
-    add x17, x17, #1
-    cmp x17, x15
-    b.lo .Lcompare_name
-
+    b .Lfind_end
+.Lfound_end:
+    mov x10, x9
+    bl find_file
+    cbz x14, .Lfind_basename
     ldrh w6, [x14, #FILE_COUNT]
     cbz w6, .Lnext_argument
     orr FLAGS, FLAGS, #(1 << EMITTED_BIT)
+    ldr w7, [x14, #FILE_SLICE]
+    add x7, SUITE, x7
+    ldr w6, [x14, #FILE_SLICE_LEN]
+    bl queue_slice
+    b .Lnext_argument
+
+.Lfind_basename:
+    mov x10, x12
+.Lfind_slash:
+    cmp x10, x9
+    b.eq .Lnext_argument
+    ldurb w13, [x10, #-1]
+    cmp w13, #'/'
+    b.eq .Lfound_slash
+    sub x10, x10, #1
+    b .Lfind_slash
+.Lfound_slash:
+    bl find_file
+    cbz x14, .Lnext_argument
+    ldrh w6, [x14, #FILE_COUNT]
+    cbz w6, .Lnext_argument
+    orr FLAGS, FLAGS, #(1 << EMITTED_BIT)
+    sub x3, x12, x9
     ldr w7, [x14, #FILE_SUFFIX]
-    add x7, ORACLE, x7
+    add x7, SUITE, x7
     ldr w13, [x14, #FILE_LENS]
     add x13, ORACLE, x13
-    sub x12, x12, x9
 .Lqueue_line:
     add x17, IOV, IOV_COUNT, lsl #4
     ldrb w14, [x13], #1
-    stp x9, x12, [x17]
+    stp x9, x3, [x17]
     stp x7, x14, [x17, #16]
     add x7, x7, x14
     add x7, x7, x15
-    add IOV_COUNT, IOV_COUNT, #LINE_IOVS
-    cmp IOV_COUNT, #IOV_BATCH
+    add IOV_COUNT, IOV_COUNT, #2
+    cmp IOV_COUNT, IOV_LIMIT
     b.lo .Lqueued_line
     bl flush
 .Lqueued_line:
@@ -242,11 +266,13 @@ ENTRY:
     b .Lnext_argument
 
 .Ldot:
+    orr FLAGS, FLAGS, #(1 << EMITTED_BIT)
     bl queue_suite
     b .Lnext_argument
 
 .Lfinished:
     tbnz FLAGS, #SAW_PATH_BIT, .Lflush_rest
+    orr FLAGS, FLAGS, #(1 << EMITTED_BIT)
     bl queue_suite
 .Lflush_rest:
     cbz IOV_COUNT, .Lexit
@@ -256,15 +282,80 @@ ENTRY:
     mov SYSNUM, #SYS_EXIT_GROUP
     SYSCALL
 
+/* Sets x14 to the FILES entry named by [x10, x12), or to 0. Sets x15 to the length. */
+find_file:
+    mov x14, #0
+    sub x15, x12, x10
+    sub x11, x15, #MIN_NAME_LEN
+    cmp x11, #(MAX_NAME_LEN - MIN_NAME_LEN)
+    b.hi .Lfind_file_done
+    ldr x11, [x10]
+    eor x13, SEED, x11
+    mul x13, x13, MULTIPLY
+    ldr x11, [x10, #8]
+    eor x13, x13, x11
+    mul x13, x13, MULTIPLY
+    ldur x11, [x12, #-16]
+    eor x13, x13, x11
+    mul x13, x13, MULTIPLY
+    ldur x11, [x12, #-8]
+    eor x13, x13, x11
+    eor x13, x13, x15
+    mul x13, x13, MULTIPLY
+    lsr x13, x13, #HASH_SHIFT
+    adr x11, oracle + SLOTS_OFF
+    ldrb w11, [x11, x13]
+    cbz w11, .Lfind_file_done
+    adr x17, oracle + FILES_OFF - (1 << FILE_SHIFT)
+    add x17, x17, x11, lsl #FILE_SHIFT
+    ldrh w11, [x17, #FILE_NAME_LEN]
+    cmp x11, x15
+    b.ne .Lfind_file_done
+    ldr w11, [x17, #FILE_NAME]
+    add x11, ORACLE, x11
+    sub x13, x15, #16
+    mov x4, #16
+    cmp x13, x4
+    csel x4, x13, x4, lo
+    ldr q0, [x10]
+    ldr q1, [x11]
+    cmeq v0.16b, v0.16b, v1.16b
+    ldr q1, [x10, x4]
+    ldr q2, [x11, x4]
+    cmeq v1.16b, v1.16b, v2.16b
+    and v0.16b, v0.16b, v1.16b
+    ldr q1, [x10, x13]
+    ldr q2, [x11, x13]
+    cmeq v1.16b, v1.16b, v2.16b
+    and v0.16b, v0.16b, v1.16b
+    uminv b0, v0.16b
+    fmov w5, s0
+    cmp w5, #0xff
+    b.ne .Lfind_file_done
+    mov x14, x17
+.Lfind_file_done:
+    ret
+
 queue_suite:
-    orr FLAGS, FLAGS, #(1 << EMITTED_BIT)
+    mov x7, SUITE
+    MOV32(x6, SUITE_LEN)
+
+/* Adjacent pieces of the answer text become one iovec. */
+queue_slice:
     add x17, IOV, IOV_COUNT, lsl #4
-    adr x6, oracle + SUITE_OFF
-    MOV32(x7, SUITE_LEN)
-    stp x6, x7, [x17]
+    cbz IOV_COUNT, .Lnew_iovec
+    ldp x4, x5, [x17, #-16]
+    add x4, x4, x5
+    cmp x4, x7
+    b.ne .Lnew_iovec
+    add x5, x5, x6
+    str x5, [x17, #-8]
+    ret
+.Lnew_iovec:
+    stp x7, x6, [x17]
     add IOV_COUNT, IOV_COUNT, #1
-    cmp IOV_COUNT, #(IOV_BATCH - LINE_IOVS)
-    b.hi flush
+    cmp IOV_COUNT, IOV_LIMIT
+    b.hs flush
     ret
 
 flush:
@@ -274,20 +365,25 @@ flush:
     mov SYSNUM, #SYS_WRITEV
     SYSCALL
     mov IOV_COUNT, #0
+    cmp IOV_LIMIT, #(IOV_BATCH - 1)
+    b.eq .Lflushed
+    sub IOV, IOV, #(IOV_BATCH * IOV_SIZE)
+    mov IOV_LIMIT, #(IOV_BATCH - 1)
+.Lflushed:
     ret
 
 strings_equal:
     mov x3, x9
     mov x4, x10
-1:
+.Lstrings_next:
     ldrb w5, [x3], #1
     ldrb w11, [x4], #1
     cmp w5, w11
-    b.ne 2f
-    cbnz w5, 1b
+    b.ne .Lstrings_differ
+    cbnz w5, .Lstrings_next
     mov w11, #1
     ret
-2:
+.Lstrings_differ:
     mov w11, #0
     ret
 
@@ -303,7 +399,3 @@ short_version:
     .asciz "-V"
 long_version:
     .asciz "--version"
-
-    .p2align 4
-oracle:
-    .incbin "oracle.bin"

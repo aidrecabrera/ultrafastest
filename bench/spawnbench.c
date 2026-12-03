@@ -101,8 +101,8 @@ int main(int argc, char **argv) {
             int status;
             waitpid(pid, &status, 0);
             double elapsed = now() - start;
-            if (WEXITSTATUS(status) == 127) {
-                fprintf(stderr, "cannot run %s\n", paths[i]);
+            if (WIFSIGNALED(status) || WEXITSTATUS(status) == 127) {
+                fprintf(stderr, "%s did not run to completion\n", paths[i]);
                 return 1;
             }
             if (r >= WARMUP_ROUNDS) samples[i][r - WARMUP_ROUNDS] = elapsed;

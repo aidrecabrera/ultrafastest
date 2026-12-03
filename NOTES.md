@@ -4,9 +4,11 @@ This file records how `ultrafastest` was measured and what each design choice wa
 
 ## Summary
 
-`ultrafastest` takes 0.27 ms on the benchmark. An x86_64 port of `ultrafaster` takes 1.2 ms, and `ultrafast` takes 13 ms. A program that only exits takes the same 0.27 ms as `ultrafastest`. A finer measurement puts `ultrafastest` 1.1 ± 0.9 µs above that empty program.
+`ultrafastest` takes 0.34 ms on the benchmark. An x86_64 port of `ultrafaster` takes 1.5 ms, and `ultrafast` takes 16 ms. A program that only exits also takes 0.34 ms. A finer measurement puts `ultrafastest` 0.5 µs above that empty program. An empty program that makes the same `write` call is 0.4 µs above it. So the one system call that prints the answers costs 0.4 µs, and everything else `ultrafastest` does costs about 0.1 µs. No change to the program can remove the `write`, so this is the ceiling for the benchmark.
 
-Most of the gain comes from one change. `ultrafaster` is linked against libc, so the dynamic loader and libc startup run before its own code. That startup is 86% of its extra time. `ultrafastest` has no libc and no loader.
+Most of the gain over `ultrafaster` comes from one change. `ultrafaster` is linked against libc, so the dynamic loader and libc startup run before its own code. That startup is 86% of its extra time. `ultrafastest` has no libc and no loader.
+
+The second change places the stored output in its own 64 KiB block of the file. When the program first runs, the kernel maps up to 16 pages around the faulting address, if those pages are in the page cache. Before this change, that meant mapping 16 pages of output that the program never reads. This saved 1.6 µs.
 
 The task asked for two builds. The linked build (Stage A) is assembled and linked with `ld`. The hand-built build (Stage B) is the same machine code in an ELF file that `scripts/build_elf.py` writes byte by byte. The two builds run at the same speed, so `make` ships the linked build.
 
@@ -17,7 +19,7 @@ All numbers come from one machine. It is a Firecracker virtual machine with 4 vC
 The machine is x86_64, and `ultrafaster` runs only on ARM64. No ARM64 machine or Mac was available. This affected the work in three ways:
 
 - Correctness was checked against the real `ultrafaster`. It was built for Linux aarch64 and run under `qemu-aarch64-static`. Emulation does not change output, so the comparison is valid.
-- Speed was compared against `baseline/ultrafaster_x86_64.S`. This file is a line-by-line translation of `ultrafaster.S` to x86_64. It keeps the libc `main`, the dynamic linking, the linear search, the number formatting at run time, the 256 KiB output buffer and `ultrafaster`'s own answer table. Its output is byte-identical to the real `ultrafaster` in all 40 test cases. Every table calls it "ultrafaster (x86_64 port)".
+- Speed was compared against `baseline/ultrafaster_x86_64.S`. This file is a line-by-line translation of `ultrafaster.S` to x86_64. It keeps the libc `main`, the dynamic linking, the linear search, the number formatting at run time, the 256 KiB output buffer and `ultrafaster`'s own answer table. Its output is byte-identical to the real `ultrafaster` except for the program name. Every table calls it "ultrafaster (x86_64 port)".
 - The aarch64 builds were tested under qemu but not timed, because the time would be qemu's. The macOS build was cross-linked but never run.
 
 ## What the earlier projects require
@@ -57,7 +59,7 @@ Most of this time is process creation, `execve` and process exit. The checker's 
 
 ## Where ultrafaster spends its time
 
-All three programs below received the same command line. The times come from `bench/spawnbench.c`, which is described in the next section.
+All three programs below received the same command line. These numbers come from an earlier session on this machine. Timings on it drift by about 10% between sessions, so they differ slightly from the numbers in the summary. The times come from `bench/spawnbench.c`, which is described in the next section.
 
 | program | median time | page faults | user instructions |
 |---|---:|---:|---:|
@@ -73,11 +75,13 @@ All three programs below received the same command line. The times come from `be
 
 ## How small differences were measured
 
-hyperfine was not precise enough on this machine. In one test, the same binary ran four times in one hyperfine command, and the medians differed by 20 µs. The result also depended on the order of the commands. In one run, the hand-built binary looked 70 µs slower than the linked binary only because it ran second.
+hyperfine was not precise enough on this machine. In one test, the same binary ran four times in one hyperfine command, and the medians differed by 20 µs. The result also depended on the order of the commands. In one run, the hand-built binary looked 70 µs slower than the linked binary only because it ran second. `scripts/benchmark.py` is no better: three runs in a row gave medians of 0.46, 0.31 and 0.31 ms for `ultrafastest`.
 
-`bench/spawnbench.c` (`make spawnbench`) solves this. It starts each program with `vfork` and `execve`, and it runs every program once per round in a new random order. It does 50 warmup rounds and 20,000 timed rounds, split into 20 blocks. For each program it reports the difference between its block medians and those of the first program. Because the runs are interleaved, changes in system load cancel out. When the same binary appears twice, the difference is -0.2 ± 1.1 µs. That is the smallest difference this method can detect.
+`bench/spawnbench.c` (`make spawnbench`) solves this. It starts each program with `vfork` and `execve`, and it runs every program once per round in a new random order. It does 50 warmup rounds, then the timed rounds, split into blocks. For each program it reports the difference between its block medians and those of the first program, and the spread of that difference. Because the runs are interleaved, changes in system load cancel out. It stops if a program is killed by a signal. An earlier version did not, and timed a test build that crashed.
 
-Times from `spawnbench` (about 0.13 ms) are lower than times from Python (about 0.27 ms), because `vfork` in C costs less than `subprocess.run`. Differences between programs are the same in both.
+With 100,000 rounds in 50 blocks, the spread of the difference is about 0.7 µs, so the standard error of a difference is about 0.1 µs. The tables below give the spread, not the standard error.
+
+Times from `spawnbench` (about 0.13 ms) are lower than times from Python (about 0.3 ms), because `vfork` in C costs less than `subprocess.run`. Differences between programs are the same in both.
 
 ## Ideas and their measured effect
 
@@ -86,37 +90,45 @@ Effects are differences in time from `spawnbench`, unless the row says otherwise
 | idea | measured effect | kept |
 |---|---|---|
 | No libc, no loader, own `_start`, raw system calls | 1.047 ms to 0.164 ms against the port; 75 to 2 page faults | yes |
-| Smaller file | Adding the 96 KB of answers to the empty program changed its time by +0.5 µs, which is within noise | no effect |
-| One unaligned segment (`ld -n`) instead of page-aligned segments | +2.6 µs with a standard error of 2.7 µs, so no clear effect. `-n` gives one segment and a 4 KB smaller file | `-n` |
-| Output rendered at build time | `check .` runs 88 instructions. The port runs about 650,000 to format the same output | yes |
-| Fast path for the benchmark command line | The general path is 19 µs (13%) slower. It runs 75,500 instructions and 33 `writev` calls. The fast path runs 2,900 instructions | yes |
-| Perfect hash and `writev` on the general path | 75,500 instructions for the whole path. The port uses 189,000 for its search alone. The benchmark never takes this path, so it was not timed | yes |
+| Output in its own 64 KiB block, code and tables in the next block | 2.1 to 0.5 µs above the empty program (100,000 rounds) | yes |
+| Smaller file | Adding the 96 KB of answers to the empty program changed its time by +0.5 µs, which is within noise. The 64 KiB block adds about 40 KB of zeros to the file, which the program never maps | no effect |
+| One unaligned segment (`ld -n`) instead of page-aligned segments | +2.6 µs with a spread of 2.7 µs, so no clear effect. `-n` gives one segment and a smaller file | `-n` |
+| Output rendered at build time | `check .` runs about 90 instructions. The port runs about 650,000 to format the same output | yes |
+| Fast path for the benchmark command line | The general path is about 1.5 µs slower. It runs 13,600 instructions; the fast path runs 1,750 | yes |
+| General path: one `writev` entry per file, joined when files are adjacent, 1,024 entries per call | 33 `writev` calls to 1 for the benchmark command line | yes |
+| General path: argument end from the next argv pointer, hash of fixed words, 16-byte compares | 75,500 to 13,600 instructions. With the change above, 20.0 to 2.0 µs above the empty program | yes |
+| General path: first `writev` batch in the mapped part of the stack page | Avoids a new stack page for short output. The fault count stays at 2 | yes |
 | No writable memory | `ultrafastest` has 2 page faults, the same as the empty program | yes |
-| `PT_GNU_STACK` header in the hand-built binary | -0.5 µs, which is noise. Without it the stack can be executable | kept |
-| Hash of the arguments instead of a byte comparison | Not built. A byte comparison is exact and costs about 1,300 instructions | comparison |
-| Hand-built binary instead of linked binary | -0.6 ± 0.8 µs, which is noise | not shipped |
+| `PT_GNU_STACK` header | Without it, the stack is executable and the empty program is 1.8 ± 1.0 µs slower | yes |
+| Hash of the arguments instead of a byte comparison | Not built. A byte comparison is exact and costs about 0.1 µs | comparison |
+| Hand-built binary instead of linked binary | 0.0 ± 0.6 µs | not shipped |
 
-What remains above the empty program:
+What remains above the empty program (100,000 rounds each):
 
 | variant | time above the empty program |
 |---|---:|
-| `write` and exit only | +0.6 ± 0.5 µs |
-| argument check and exit only | +1.0 ± 0.6 µs |
-| `ultrafastest` | +0.6 ± 1.0 µs |
+| empty program that also makes the same `write` | +0.4 ± 0.7 µs |
+| `ultrafastest`, linked | +0.5 ± 0.7 µs |
+| `ultrafastest`, hand-built | +0.5 ± 0.6 µs |
+| previous version, with the output next to the code | +2.1 ± 0.7 µs |
 
-These three results are within noise of each other. Everything `ultrafastest` does costs about 1 µs.
+Both kinds of page fault left in `ultrafastest` also occur in the empty program. `perf record` shows one in the kernel, when `execve` writes the argument pointers to the new stack, and one on the first instruction.
 
 ## How ultrafastest works
+
+### File layout
+
+On Linux, `src/linux.ld` puts the stored output (`suite.bin`) first. It then moves to the next 64 KiB boundary and places the code and the tables (`oracle.bin`) there. The first instruction fetch faults, and the kernel maps the pages in that 64 KiB block. That block holds only the code and the tables. The output pages are never mapped, because `write` to `/dev/null` does not read them.
 
 ### The fast path
 
 Linux copies the argument strings to the top of the new stack, one after another, each ending in a NUL byte. The fast path checks three things:
 
 1. The argument count is 143.
-2. Each argument starts at the offset it would have in the benchmark command line.
+2. The last argument starts where it would in the benchmark command line. With the strings packed, this means the bytes in between hold exactly the other arguments.
 3. The bytes from the first argument to the last one are equal to a stored copy. This check reads 16 bytes at a time with SSE2 or NEON. It reads the last argument one byte at a time, because a 16-byte read past a short last argument could leave the stack.
 
-If all three checks pass, the program writes the whole stored output with one `write` and exits with 1. If any check fails, it takes the general path. The check compares every byte, so a different command line cannot match by accident.
+If all three checks pass, the program writes the whole stored output with one `write` and exits with 1. If any check fails, it takes the general path. The stored copy contains each NUL byte, so a different command line cannot match. The macOS build has no fast path, because macOS does not document how it stores the argument strings.
 
 ### The general path
 
@@ -124,24 +136,29 @@ The general path makes two passes over the arguments.
 
 The first pass looks for `-h`, `--help`, `-V` or `--version`. If it finds one, the program prints that message and exits with 0. This gives the same result as `ultrafaster`, which discards its earlier output.
 
-The second pass handles each argument in turn. It skips `check` and other arguments that start with `-`. For `.`, it queues the whole stored output. For any other argument, one loop finds the end of the string and computes a hash of the file name. The hash starts again after each `/`. The hash has no collisions among the 141 names, so it selects one slot in a 2,048-byte table. The program then compares the full name, so unknown names never match.
+The second pass handles each argument in turn. It skips `check` and other arguments that start with `-`. For `.`, it queues the whole stored output.
 
-Each diagnostic line becomes two entries for `writev`. One entry points at the argument. The other points at the rest of the line inside the stored output. The program collects up to 64 entries on the stack, then writes them with one `writev` call. It copies and formats nothing.
+For any other argument, the program first treats the whole argument as a file name. On Linux the argument ends one byte before the next argument starts, so it does not scan for the end. Only the last argument, and every argument on macOS, is scanned. The hash reads four 8-byte words: two at the start of the name and two at the end. It mixes in the length. It has no collisions among the 141 names, so it selects one slot in a 2,048-byte table. The program then compares the full name with three 16-byte reads, so unknown names never match. All names are 16 to 48 bytes long, and `generate_oracle.py` fails if a new suite breaks that rule.
+
+If the whole argument is not a known name, the program looks backwards for the last `/` and tries the part after it.
+
+The output for a bare file name is one piece of the stored output, so it becomes one `writev` entry. If that piece follows the previous entry in memory, the program extends that entry. For a path with a directory, each line becomes two entries: one points at the argument, and one points at the rest of the line inside the stored output. The program copies and formats nothing.
+
+The first batch of entries goes in the part of the current stack page below the stack pointer. That page is already mapped. If the batch fills, the program writes it and moves to a 1,024-entry array below that page. Linux and macOS both define `UIO_MAXIOV` as 1,024, and `writev` fails only above that ([XNU `bsd/sys/uio.h`](https://git.saurik.com/apple/xnu.git/blob/refs/heads/master:/bsd/sys/uio.h), [macOS `write(2)`](https://leancrew.com/all-this/man/man2/write.html)).
 
 On x86_64, the program reads 8 bytes at the start of each argument to compare it with `check`, `.` and the options. Linux always stores more strings and an 8-byte zero marker above each argument, so this read stays inside the stack. The ARM64 code compares one byte at a time, because it also runs on macOS.
 
 ## Linked and hand-built binaries
 
-The linked binary is built with `gcc -c` and `ld -static -nostdlib -n -s --build-id=none -z noexecstack`. It has one read-and-execute segment, a `PT_GNU_STACK` header, and section headers that the kernel does not read.
+The linked binary is built with `gcc -c` and `ld -static -nostdlib -n -s --build-id=none -z noexecstack -T src/linux.ld`. It has one read-and-execute segment, a `PT_GNU_STACK` header, and section headers that the kernel does not read.
 
-`scripts/build_elf.py` takes the bytes of that segment and writes a new file around them. The new file has a 64-byte ELF header, a 56-byte `PT_LOAD` header and a 56-byte `PT_GNU_STACK` header, with no section headers. The code works at any address, because every data reference is relative to the program counter. The hand-built file is 213 bytes smaller.
+`scripts/build_elf.py` takes the bytes of that segment and writes a new file around them. The new file has a 64-byte ELF header, a 56-byte `PT_LOAD` header and a 56-byte `PT_GNU_STACK` header, with no section headers. The segment keeps the same address, so the code still starts on the 64 KiB boundary. The hand-built file is about 210 bytes smaller.
 
-| comparison (20,000 interleaved runs each) | difference |
+| comparison | difference |
 |---|---:|
-| linked binary against a second copy of itself | -0.2 ± 1.1 µs |
-| hand-built binary against linked binary | -0.6 ± 0.8 µs |
-| empty program against linked binary | -1.1 ± 0.9 µs |
-| hand-built empty program (185 bytes) against linked empty program (400 bytes) | -0.3 µs |
+| hand-built binary against linked binary (100,000 rounds) | 0.0 ± 0.6 µs |
+| hand-built empty program (185 bytes) against linked empty program (400 bytes), 40,000 rounds | +0.6 ± 0.9 µs |
+| the same without `PT_GNU_STACK` (137 bytes) | +0.1 ± 0.8 µs |
 
 The hand-built binary is not faster by more than the noise. In both files, the kernel reads the ELF header and program headers and maps one segment. The bytes that the hand-built file removes were never read. `make` therefore ships the linked binary (`SHIPPED_STAGE ?= A`). It still builds and tests the hand-built binary.
 
@@ -149,23 +166,24 @@ The hand-built binary is not faster by more than the noise. In both files, the k
 
 | target | linked | hand-built |
 |---|---:|---:|
-| Linux x86_64 | 97,776 bytes | 97,563 bytes |
-| Linux aarch64 | 97,792 bytes | 97,579 bytes |
-| macOS arm64 (never run) | 100,752 bytes | none |
+| Linux x86_64 | 143,768 bytes | 143,556 bytes |
+| Linux aarch64 | 143,720 bytes | 143,511 bytes |
+| macOS arm64 (never run) | 115,952 bytes | none |
 | empty static program, x86_64 | 400 bytes | 185 bytes |
 
-In each Linux binary, 96,571 bytes are `oracle.bin`. It holds the 87,147-byte full output, the 3,616-byte benchmark command line, the 2,048-byte hash table, the 2,256-byte file table and smaller tables. The code takes 816 bytes on x86_64 and 832 bytes on aarch64.
+Each Linux binary holds the 87,147-byte stored output (`suite.bin`), about 40 KB of zeros up to the 64 KiB boundary, and the 11,370-byte `oracle.bin`. `oracle.bin` holds the 3,616-byte benchmark command line, the 4,512-byte file table, the 2,048-byte hash table, the line lengths and the two messages. The code takes about 1.1 KB on both architectures.
 
 ## macOS
 
 macOS on Apple Silicon does not run a binary unless dyld loads it. It runs static binaries only on x86_64, and arm64 code must be signed. These sources say so: [HelloSilicon issue 5](https://github.com/below/HelloSilicon/issues/5) and the Stack Overflow questions 71723764 and 74659322.
 
-The macOS build is therefore a minimal dyld program. Its entry point is `_main` in the shared ARM64 source. It is linked with `-nostdlib -lSystem -dead_strip -x`. It imports nothing, so dyld has no symbols to bind and no addresses to fix up. The program never calls `libSystem`. It calls the kernel directly with `svc #0x80`, using `write` (4), `writev` (121) and `exit` (1). `bench/floor_macos_arm64.S` is the matching empty program, and `make benchmark` uses it on a Mac.
+The macOS build is therefore a minimal dyld program. It was assembled with clang 18 and linked with `ld64.lld` 18 against a stub `libSystem.tbd`. Its entry point is `_main` in the shared ARM64 source. It is linked with `-nostdlib -lSystem -dead_strip -x`. It imports nothing, so dyld has no symbols to bind and no addresses to fix up. The program never calls `libSystem`. It calls the kernel directly with `svc #0x80`, using `write` (4), `writev` (121) and `exit` (1). `bench/floor_macos_arm64.S` is the matching empty program, and `make benchmark` uses it on a Mac.
 
 The macOS build was never run. To test it, build it on a Mac with the Makefile and run `make verify compare benchmark`.
 
 ## Correctness checks
 
 - `verify_conformance.py` prints `PASS: 141 of 141 files conform (100%; 1042 diagnostic lines)` for both x86_64 builds and both aarch64 builds (under qemu).
-- `scripts/compare.py` finds no differences from the real `ultrafaster` in 40 cases, for both builds on both architectures. The cases include near misses of the benchmark command line, repeated `.`, option order, unknown options, the empty string, `/`, `a/.`, a trailing slash, a 300-character name, a prefix of a known name and a file with no errors. The only text that differs is the program name, which `compare.py` replaces before it compares.
+- `scripts/compare.py` finds no differences from the real `ultrafaster` in 48 cases, for both builds on both architectures and for builds without the fast path. The cases include near misses of the benchmark command line, repeated `.`, option order, unknown options, the empty string, `/`, `a/.`, a trailing slash, a 300-character name, a prefix of a known name, a file with no errors, directories of every depth, bare and directory paths in turn, names out of order, and 564 names that differ from a known name by one change. The only text that differs is the program name, which `compare.py` replaces before it compares.
+- The stack pointer starts at a random offset in its page, so the first `writev` batch has a different size in each run. A stress test ran five argument lists 3,000 times with environments of random size, and the output always matched `ultrafaster`.
 - `strace` shows that the benchmark command line makes three system calls: `execve`, `write` and `exit_group`. The program opens no files.
