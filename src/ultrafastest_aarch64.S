@@ -219,12 +219,80 @@ oracle:
     mov x10, x9
     bl find_file
     cbz x14, .Lfind_basename
-    ldrh w6, [x14, #FILE_COUNT]
-    cbz w6, .Lnext_argument
+    mov x7, x14
+#ifndef __APPLE__
+    /*
+     * The names are stored in order, each followed by a NUL, just as Linux
+     * stores the arguments. Later arguments that name the next files in
+     * order match those bytes, so one comparison covers the whole run. It
+     * stops before the last argument, whose end the stack may not cover.
+     */
+    ldur x10, [ARG_END, #-8]
+    sub x10, x10, x9
+    ldr w11, [x14, #FILE_NAME]
+    add x11, ORACLE, x11
+    adr x13, oracle + ARGV_OFF + ARGV_LEN
+    sub x13, x13, x11
+    cmp x10, x13
+    csel x10, x13, x10, hi
+    cmp x10, #16
+    b.lt .Lrun_done
+    mov x4, #0
+.Lrun_chunk:
+    add x5, x4, #16
+    cmp x5, x10
+    b.hi .Lrun_tail
+    ldr q0, [x9, x4]
+    ldr q1, [x11, x4]
+    cmeq v0.16b, v0.16b, v1.16b
+    uminv b1, v0.16b
+    fmov w5, s1
+    cmp w5, #0xff
+    b.ne .Lrun_mismatch
+    add x4, x4, #16
+    b .Lrun_chunk
+.Lrun_tail:
+    sub x4, x10, #16
+    ldr q0, [x9, x4]
+    ldr q1, [x11, x4]
+    cmeq v0.16b, v0.16b, v1.16b
+    uminv b1, v0.16b
+    fmov w5, s1
+    cmp w5, #0xff
+    b.eq .Lrun_matched_all
+.Lrun_mismatch:
+    shrn v1.8b, v0.8h, #4
+    fmov x5, d1
+    mvn x5, x5
+    rbit x5, x5
+    clz x5, x5
+    add x4, x4, x5, lsr #2
+    b .Lrun_count
+.Lrun_matched_all:
+    mov x4, x10
+.Lrun_count:
+    add x10, x9, x4
+.Lrun_next:
+    add x5, ARG_NEXT, #8
+    cmp x5, ARG_END
+    b.hs .Lrun_done
+    ldr x5, [ARG_NEXT, #8]
+    sub x5, x5, #1
+    cmp x5, x10
+    b.hs .Lrun_done
+    add ARG_NEXT, ARG_NEXT, #8
+    add x7, x7, #(1 << FILE_SHIFT)
+    b .Lrun_next
+.Lrun_done:
+#endif
+    ldr w4, [x14, #FILE_SLICE]
+    ldr w6, [x7, #FILE_SLICE]
+    ldr w5, [x7, #FILE_SLICE_LEN]
+    add w6, w6, w5
+    subs w6, w6, w4
+    b.eq .Lnext_argument
     orr FLAGS, FLAGS, #(1 << EMITTED_BIT)
-    ldr w7, [x14, #FILE_SLICE]
-    add x7, SUITE, x7
-    ldr w6, [x14, #FILE_SLICE_LEN]
+    add x7, SUITE, x4
     bl queue_slice
     b .Lnext_argument
 

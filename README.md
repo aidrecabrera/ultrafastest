@@ -70,7 +70,8 @@ Two details affect these numbers:
   comes from a line-by-line translation of its assembly code to x86_64.
 - The benchmark always uses the same command line. When `ultrafastest` gets
   exactly that command line, it prints all of its output with one system call.
-  Any other command line takes about 1.5 µs longer.
+  With the same names in the same order, but not that exact command line, it
+  takes 0.3 µs longer.
 
 `NOTES.md` explains these details and the other measurements.
 

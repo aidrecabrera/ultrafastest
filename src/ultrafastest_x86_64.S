@@ -203,14 +203,74 @@ oracle:
     call find_file
     test r11, r11
     jz .Lfind_basename
-    movzx r10d, word ptr [r11 + FILE_COUNT]
-    test r10d, r10d
+
+    /*
+     * The names are stored in order, each followed by a NUL, just as Linux
+     * stores the arguments. Later arguments that name the next files in
+     * order match those bytes, so one comparison covers the whole run. It
+     * stops before the last argument, whose end the stack may not cover.
+     */
+    mov r8, r11
+    mov rcx, [ARG_END - 8]
+    sub rcx, rsi
+    mov eax, [r11 + FILE_NAME]
+    lea r9, [ORACLE + rax]
+    lea rax, [ORACLE + ARGV_OFF + ARGV_LEN]
+    sub rax, r9
+    cmp rcx, rax
+    cmova rcx, rax
+    cmp rcx, 16
+    jl .Lrun_done
+    xor eax, eax
+.Lrun_chunk:
+    lea r10, [rax + 16]
+    cmp r10, rcx
+    ja .Lrun_tail
+    movdqu xmm0, [rsi + rax]
+    movdqu xmm1, [r9 + rax]
+    pcmpeqb xmm0, xmm1
+    pmovmskb r10d, xmm0
+    cmp r10d, 0xffff
+    jne .Lrun_mismatch
+    add rax, 16
+    jmp .Lrun_chunk
+.Lrun_tail:
+    lea rax, [rcx - 16]
+    movdqu xmm0, [rsi + rax]
+    movdqu xmm1, [r9 + rax]
+    pcmpeqb xmm0, xmm1
+    pmovmskb r10d, xmm0
+    cmp r10d, 0xffff
+    je .Lrun_matched_all
+.Lrun_mismatch:
+    not r10d
+    bsf r10d, r10d
+    add rax, r10
+    jmp .Lrun_count
+.Lrun_matched_all:
+    mov rax, rcx
+.Lrun_count:
+    lea rcx, [rsi + rax]
+.Lrun_next:
+    lea rdx, [ARG_NEXT + 8]
+    cmp rdx, ARG_END
+    jae .Lrun_done
+    mov rdx, [ARG_NEXT + 8]
+    dec rdx
+    cmp rdx, rcx
+    jae .Lrun_done
+    add ARG_NEXT, 8
+    add r8, 1 << FILE_SHIFT
+    jmp .Lrun_next
+.Lrun_done:
+    mov eax, [r11 + FILE_SLICE]
+    mov ecx, [r8 + FILE_SLICE]
+    add ecx, [r8 + FILE_SLICE_LEN]
+    sub ecx, eax
     jz .Lnext_argument
     or FLAGS, EMITTED
-    mov eax, [r11 + FILE_SLICE]
     lea rdx, [rip + suite]
     add rdx, rax
-    mov ecx, [r11 + FILE_SLICE_LEN]
     call queue_slice
     jmp .Lnext_argument
 

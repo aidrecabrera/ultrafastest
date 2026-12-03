@@ -78,6 +78,13 @@ def cases(names: list[str]) -> list[tuple[str, list[str]]]:
         (". between names", [names[0], ".", names[1], ".", names[-1]]),
         ("near names", [m for n in names for m in (n[:-1] + "x", "x" + n[1:], n[:8], n + n)]),
         ("dot paths", ["./.", "..", ".x", "x/.", "/."]),
+        ("run broken by check", [*names[:50], "check", *names[50:]]),
+        ("run broken by an option", [*names[:70], "-x", *names[70:]]),
+        ("run repeated", [*names[:10], *names[:10]]),
+        ("run then a directory path", [*names[:-1], "./" + names[-1]]),
+        ("run then a prefix of the next name", [names[0], names[1][:-1], names[2]]),
+        ("run then a longer next name", [names[0], names[1] + "x", names[2]]),
+        ("one name", names[:1]),
     ]
 
 
