@@ -99,9 +99,10 @@ Effects are differences in time from `spawnbench`, unless the row says otherwise
 | One unaligned segment (`ld -n`) instead of page-aligned segments | +2.6 µs with a spread of 2.7 µs, so no clear effect. `-n` gives one segment and a smaller file | `-n` |
 | Output rendered at build time | `check .` runs about 90 instructions. The port runs about 650,000 to format the same output | yes |
 | Fast path for the benchmark command line | The general path is 3.4 µs slower on that command line, mostly because of its extra page fault. It runs 5,100 instructions; the fast path runs 1,750 | yes |
-| General path: one `writev` entry per file, joined when files are adjacent, 1,024 entries per call | 33 `writev` calls to 1 for the benchmark command line | yes |
+| General path: one `writev` entry per file, joined when files are adjacent | 33 `writev` calls to 1 for the benchmark command line | yes |
 | General path: argument end from the next argv pointer, hash of fixed words, 16-byte compares | 75,500 to 13,600 instructions. With the change above, 20.0 to 2.0 µs above the empty program | yes |
 | General path: one 16-byte comparison over a run of names in suite order | 13,600 to 5,100 instructions; 2.7 to 1.4 µs above the empty program, before the layout change | yes |
+| General path: 256 entries per `writev` call instead of 1,024 | With `./` before each name: 17.9 to 14.3 ± 0.4 µs above the empty program. The 4 KiB array needs one new stack page instead of four | yes |
 | General path: first `writev` batch in the mapped part of the stack page | Avoids a new stack page for short output. The fault count stays at 2 | yes |
 | No writable memory | `ultrafastest` has 2 page faults, the same as the empty program | yes |
 | `PT_GNU_STACK` header | Without it, the stack is executable and the empty program is 1.8 ± 1.0 µs slower | yes |
@@ -156,7 +157,7 @@ If the whole argument is not a known name, the program looks backwards for the l
 
 The output for a bare file name is one piece of the stored output, so it becomes one `writev` entry. If that piece follows the previous entry in memory, the program extends that entry. For a path with a directory, each line becomes two entries: one points at the argument, and one points at the rest of the line inside the stored output. The program copies and formats nothing.
 
-The first batch of entries goes in the part of the current stack page below the stack pointer. That page is already mapped. If the batch fills, the program writes it and moves to a 1,024-entry array below that page. Linux and macOS both define `UIO_MAXIOV` as 1,024, and `writev` fails only above that ([XNU `bsd/sys/uio.h`](https://git.saurik.com/apple/xnu.git/blob/refs/heads/master:/bsd/sys/uio.h), [macOS `write(2)`](https://leancrew.com/all-this/man/man2/write.html)).
+The first batch of entries goes in the part of the current stack page below the stack pointer. That page is already mapped. If the batch fills, the program writes it and moves to a 256-entry array below that page. Linux and macOS both define `UIO_MAXIOV` as 1,024, and `writev` fails only above that ([XNU `bsd/sys/uio.h`](https://git.saurik.com/apple/xnu.git/blob/refs/heads/master:/bsd/sys/uio.h), [macOS `write(2)`](https://leancrew.com/all-this/man/man2/write.html)).
 
 On x86_64, the program reads 8 bytes at the start of each argument to compare it with `check`, `.` and the options. Linux always stores more strings and an 8-byte zero marker above each argument, so this read stays inside the stack. The ARM64 code compares one byte at a time, because it also runs on macOS.
 
@@ -169,11 +170,11 @@ The general path costs more when it cannot use a run or one piece per file. Time
 | the 141 names in suite order | +0.4 µs (fast path) |
 | the 141 names in suite order, without the fast path | +3.8 ± 0.9 µs |
 | the 141 names in reverse order | +5.3 ± 1.1 µs |
-| the 141 names, each with `./` in front | +19.8 ± 2.3 µs |
+| the 141 names, each with `./` in front | +14.3 ± 2.1 µs |
 
-The last two took 3.9 µs and 18.2 µs with the previous layout. They each pay for the general path's extra page fault.
+With the previous layout, the last two took 3.9 µs and 18.2 µs. They pay for the general path's extra page fault. The `./` case then got back 3.6 µs from a smaller `writev` array (see below).
 
-With a directory in front, each of the 1,042 lines needs two `writev` entries: the argument, and the rest of the line. With the previous layout, the three `writev` calls took 5.2 µs of the total. The 16 KiB entry array adds 4 page faults. Reusing only the free part of the current stack page removes those faults, but needs more `writev` calls, and the total was the same (+17.5 µs against +16.9 µs). Copying the lines into one buffer would touch about 25 new pages, so it was not built.
+With a directory in front, each of the 1,042 lines needs two `writev` entries: the argument, and the rest of the line. With the previous layout, the three `writev` calls took 5.2 µs of the total. A 1,024-entry array (16 KiB) needed 4 new stack pages, and each new page costs a fault of about 1 µs or more. Reusing only the free part of the current stack page removes those faults, but needs about 16 calls, and the total was the same. A 256-entry array needs one new page and 9 calls. It was 3.6 µs faster than 1,024 entries, and 128 or 512 entries were no better. Copying the lines into one buffer would touch about 25 new pages, so it was not built.
 
 ## Linked and hand-built binaries
 

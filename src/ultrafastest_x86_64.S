@@ -3,7 +3,7 @@
 #define SYS_WRITE      1
 #define SYS_WRITEV     20
 #define SYS_EXIT_GROUP 231
-#define IOV_BATCH      1024
+#define IOV_BATCH      256
 #define IOV_SIZE       16
 #define PAGE_SIZE      4096
 #define CALL_SPACE     64
