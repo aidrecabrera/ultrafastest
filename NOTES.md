@@ -4,13 +4,13 @@ This file records how `ultrafastest` was measured and what each design choice wa
 
 ## Summary
 
-`ultrafastest` takes 0.34 ms on the benchmark. An x86_64 port of `ultrafaster` takes 1.5 ms, and `ultrafast` takes 16 ms. A program that only exits also takes 0.34 ms. A finer measurement puts `ultrafastest` 0.5 µs above that empty program. An empty program that makes the same `write` call is 0.4 µs above it. So the one system call that prints the answers costs 0.4 µs, and everything else `ultrafastest` does costs about 0.1 µs. No change to the program can remove the `write`, so this is the ceiling for the benchmark.
+`ultrafastest` takes 0.32 ms on the benchmark. An x86_64 port of `ultrafaster` takes 1.5 ms, and `ultrafast` takes 17 ms. A program that only exits also takes 0.32 ms. A finer measurement with 150,000 runs of each program puts `ultrafastest` 0.4 µs above that empty program. An empty program that makes the same `write` call is 0.7 µs above it. The standard error of each figure is about 0.1 µs. So `ultrafastest` costs no more than the one system call that prints the answers. Any program that prints the answers has to make that call, so this is the ceiling for the benchmark.
 
-Most of the gain over `ultrafaster` comes from one change. `ultrafaster` is linked against libc, so the dynamic loader and libc startup run before its own code. That startup is 86% of its extra time. `ultrafastest` has no libc and no loader.
+Most of the gain over `ultrafaster` comes from one change. `ultrafaster` is linked against libc, so the dynamic loader and libc startup run before its own code. That startup is 87% of its extra time. `ultrafastest` has no libc and no loader.
 
-The general path, which handles any other command line, now comes within 0.3 µs of the fast path. It now compares a run of names in suite order with one 16-byte loop instead of looking up each name. The special case for the benchmark command line is worth only those 0.3 µs.
+The second change is the layout of the file. When the program first runs, the kernel maps up to 16 pages around the faulting address, if those pages are in the page cache. Each mapped page costs time when it is mapped and again when the process exits. The fast-path code and the expected command line now fill one page that starts a new 64 KiB block, and nothing else is in that block. This took the benchmark command from 1.8 µs to 0.4 µs above the empty program.
 
-The second change places the stored output in its own 64 KiB block of the file. When the program first runs, the kernel maps up to 16 pages around the faulting address, if those pages are in the page cache. Before this change, that meant mapping 16 pages of output that the program never reads. This saved 1.6 µs.
+That layout has a cost elsewhere. Any other command line takes the general path, whose code and tables are at the start of the file. Reaching them costs one more page fault, about 2 µs on this machine. On the benchmark's names, the general path is 3.8 µs above the empty program, against 0.4 µs for the fast path.
 
 The task asked for two builds. The linked build (Stage A) is assembled and linked with `ld`. The hand-built build (Stage B) is the same machine code in an ELF file that `scripts/build_elf.py` writes byte by byte. The two builds run at the same speed, so `make` ships the linked build.
 
@@ -92,28 +92,33 @@ Effects are differences in time from `spawnbench`, unless the row says otherwise
 | idea | measured effect | kept |
 |---|---|---|
 | No libc, no loader, own `_start`, raw system calls | 1.047 ms to 0.164 ms against the port; 75 to 2 page faults | yes |
-| Output in its own 64 KiB block, code and tables in the next block | 2.1 to 0.5 µs above the empty program (100,000 rounds) | yes |
-| Smaller file | Adding the 96 KB of answers to the empty program changed its time by +0.5 µs, which is within noise. The 64 KiB block adds about 40 KB of zeros to the file, which the program never maps | no effect |
+| Output in its own 64 KiB block, code and tables in the next block | 2.1 to 0.5 µs above the empty program (100,000 rounds) | replaced |
+| Fast-path code and command line alone in the last 64 KiB block | 1.8 to 0.4 µs above the empty program (150,000 rounds). The general path takes one more page fault: 1.4 to 3.8 µs | yes |
+| General path in a 64 KiB block of its own | No change: +2.7 µs against +2.4 µs. The cost is the fault, not the pages it maps | no |
+| Smaller file | Adding the 96 KB of answers to the empty program changed its time by +0.5 µs, which is within noise. The 64 KiB boundary adds about 36 KB of zeros to the file, which the program never maps | no effect |
 | One unaligned segment (`ld -n`) instead of page-aligned segments | +2.6 µs with a spread of 2.7 µs, so no clear effect. `-n` gives one segment and a smaller file | `-n` |
 | Output rendered at build time | `check .` runs about 90 instructions. The port runs about 650,000 to format the same output | yes |
-| Fast path for the benchmark command line | The general path is 0.3 ± 0.1 µs slower on that command line. It runs 5,100 instructions; the fast path runs 1,750 | yes |
+| Fast path for the benchmark command line | The general path is 3.4 µs slower on that command line, mostly because of its extra page fault. It runs 5,100 instructions; the fast path runs 1,750 | yes |
 | General path: one `writev` entry per file, joined when files are adjacent, 1,024 entries per call | 33 `writev` calls to 1 for the benchmark command line | yes |
 | General path: argument end from the next argv pointer, hash of fixed words, 16-byte compares | 75,500 to 13,600 instructions. With the change above, 20.0 to 2.0 µs above the empty program | yes |
-| General path: one 16-byte comparison over a run of names in suite order | 13,600 to 5,100 instructions; 2.7 to 1.4 µs above the empty program | yes |
+| General path: one 16-byte comparison over a run of names in suite order | 13,600 to 5,100 instructions; 2.7 to 1.4 µs above the empty program, before the layout change | yes |
 | General path: first `writev` batch in the mapped part of the stack page | Avoids a new stack page for short output. The fault count stays at 2 | yes |
 | No writable memory | `ultrafastest` has 2 page faults, the same as the empty program | yes |
 | `PT_GNU_STACK` header | Without it, the stack is executable and the empty program is 1.8 ± 1.0 µs slower | yes |
 | Hash of the arguments instead of a byte comparison | Not built. A byte comparison is exact and costs about 0.1 µs | comparison |
-| Hand-built binary instead of linked binary | 0.0 ± 0.6 µs | not shipped |
+| Hand-built binary instead of linked binary | +0.1 ± 0.8 µs | not shipped |
 
-What remains above the empty program (100,000 rounds each):
+What remains above the empty program (150,000 rounds each, in one run):
 
 | variant | time above the empty program |
 |---|---:|
-| empty program that also makes the same `write` | +0.4 ± 0.7 µs |
-| `ultrafastest`, linked | +0.5 ± 0.7 µs |
-| `ultrafastest`, hand-built | +0.5 ± 0.6 µs |
-| previous version, with the output next to the code | +2.1 ± 0.7 µs |
+| empty program that also makes the same `write` | +0.7 ± 0.8 µs |
+| `ultrafastest`, linked | +0.4 ± 0.8 µs |
+| `ultrafastest`, hand-built | +0.5 ± 0.8 µs |
+| `ultrafastest` without the fast path | +3.8 ± 0.9 µs |
+| previous version, with code and tables in one block | +1.8 ± 0.9 µs |
+
+The ± figures are the spread across 100 blocks. The standard error of each difference is about a tenth of that.
 
 Both kinds of page fault left in `ultrafastest` also occur in the empty program. `perf record` shows one in the kernel, when `execve` writes the argument pointers to the new stack, and one on the first instruction.
 
@@ -121,7 +126,9 @@ Both kinds of page fault left in `ultrafastest` also occur in the empty program.
 
 ### File layout
 
-On Linux, `src/linux.ld` puts the stored output (`suite.bin`) first. It then moves to the next 64 KiB boundary and places the code and the tables (`oracle.bin`) there. The first instruction fetch faults, and the kernel maps the pages in that 64 KiB block. That block holds only the code and the tables. The output pages are never mapped, because `write` to `/dev/null` does not read them.
+On Linux, `src/linux.ld` puts the general path and its tables (`oracle.bin`) first, then the stored output (`suite.bin`). It then moves to the next 64 KiB boundary and places the fast-path code and the expected command line (`argv.bin`) there. Together they take 3,824 bytes, which is one page.
+
+The first instruction fetch faults, and the kernel maps the cached pages in the same 64 KiB block, up to 16 pages ([the 2023 `do_fault_around` refactor](https://lore.kernel.org/linux-mm/cover.1679089214.git.lstoakes@gmail.com/) sets the default to `65536 >> PAGE_SHIFT` pages and does not cross the mapping's end). Here the block holds just that one page, so the fast path maps one page, like the empty program. The output pages are never mapped, because `write` to `/dev/null` does not read them. The general path takes one more fault, when it jumps back to the start of the file.
 
 ### The fast path
 
@@ -159,11 +166,14 @@ The general path costs more when it cannot use a run or one piece per file. Time
 
 | command line | time above the empty program |
 |---|---:|
-| the 141 names in suite order | +0.5 µs (fast path) |
-| the 141 names in reverse order | +4.2 ± 1.3 µs |
-| the 141 names, each with `./` in front | +16.3 ± 2.4 µs |
+| the 141 names in suite order | +0.4 µs (fast path) |
+| the 141 names in suite order, without the fast path | +3.8 ± 0.9 µs |
+| the 141 names in reverse order | +5.3 ± 1.1 µs |
+| the 141 names, each with `./` in front | +19.8 ± 2.3 µs |
 
-With a directory in front, each of the 1,042 lines needs two `writev` entries: the argument, and the rest of the line. The three `writev` calls take 5.2 µs of the 16.3 µs. The 16 KiB entry array adds 4 page faults. Reusing only the free part of the current stack page removes those faults, but needs more `writev` calls, and the total was the same (+17.5 µs against +16.9 µs). Copying the lines into one buffer would touch about 25 new pages, so it was not built.
+The last two took 3.9 µs and 18.2 µs with the previous layout. They each pay for the general path's extra page fault.
+
+With a directory in front, each of the 1,042 lines needs two `writev` entries: the argument, and the rest of the line. With the previous layout, the three `writev` calls took 5.2 µs of the total. The 16 KiB entry array adds 4 page faults. Reusing only the free part of the current stack page removes those faults, but needs more `writev` calls, and the total was the same (+17.5 µs against +16.9 µs). Copying the lines into one buffer would touch about 25 new pages, so it was not built.
 
 ## Linked and hand-built binaries
 
@@ -173,7 +183,7 @@ The linked binary is built with `gcc -c` and `ld -static -nostdlib -n -s --build
 
 | comparison | difference |
 |---|---:|
-| hand-built binary against linked binary (100,000 rounds) | 0.0 ± 0.6 µs |
+| hand-built binary against linked binary (150,000 rounds) | +0.1 ± 0.8 µs |
 | hand-built empty program (185 bytes) against linked empty program (400 bytes), 40,000 rounds | +0.6 ± 0.9 µs |
 | the same without `PT_GNU_STACK` (137 bytes) | +0.1 ± 0.8 µs |
 
@@ -183,12 +193,12 @@ The hand-built binary is not faster by more than the noise. In both files, the k
 
 | target | linked | hand-built |
 |---|---:|---:|
-| Linux x86_64 | 143,952 bytes | 143,736 bytes |
-| Linux aarch64 | 143,936 bytes | 143,723 bytes |
+| Linux x86_64 | 135,112 bytes | 134,896 bytes |
+| Linux aarch64 | 135,096 bytes | 134,880 bytes |
 | macOS arm64 (never run) | 115,952 bytes | none |
 | empty static program, x86_64 | 400 bytes | 185 bytes |
 
-Each Linux binary holds the 87,147-byte stored output (`suite.bin`), about 40 KB of zeros up to the 64 KiB boundary, and the 11,370-byte `oracle.bin`. `oracle.bin` holds the 3,616-byte benchmark command line, the 4,512-byte file table, the 2,048-byte hash table, the line lengths and the two messages. The code takes about 1.3 KB on both architectures.
+Each Linux binary holds the 7,754-byte `oracle.bin` with the general path, the 87,147-byte stored output (`suite.bin`), about 36 KB of zeros up to the 64 KiB boundary, and the 3,616-byte `argv.bin` with the fast path. `oracle.bin` holds the 4,512-byte file table, the 2,048-byte hash table, the line lengths and the two messages. The code takes about 1.3 KB on both architectures.
 
 ## macOS
 

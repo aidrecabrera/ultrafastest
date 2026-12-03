@@ -12,6 +12,7 @@
 #define SYS_WRITEV     121
 #define SYS_EXIT_GROUP 1
 #define SUITE_SECTION  .text
+#define GENERAL_SECTION .text
 #else
 #define ENTRY          _start
 #define SYSNUM         x8
@@ -20,6 +21,7 @@
 #define SYS_WRITEV     66
 #define SYS_EXIT_GROUP 94
 #define SUITE_SECTION  .section .text.suite, "a"
+#define GENERAL_SECTION .section .text.general, "ax"
 #endif
 
 #define IOV_BATCH 1024
@@ -48,8 +50,10 @@
 
 /*
  * The kernel maps up to 16 cached pages around a faulting address, within
- * one 64 KiB-aligned window. The answer text is never read by this process,
- * so on Linux it gets its own window and the first fault maps only the code.
+ * one 64 KiB-aligned window. On Linux, src/linux.ld puts the general path
+ * and its tables first, then the answer text, which this process never
+ * reads, and starts the fast path on a new 64 KiB boundary. The fast path's
+ * first fault then maps only its own page.
  */
     SUITE_SECTION
 suite:
@@ -73,7 +77,7 @@ ENTRY:
     cmp x3, x6
     b.ne .Lgeneral
 
-    adr x4, oracle + ARGV_OFF
+    adr x4, argv_blob
     movi v2.16b, #0
     mov x5, #0
     sub x6, x6, #16
@@ -118,6 +122,11 @@ ENTRY:
     b .Lgeneral
 #endif
 
+    .p2align 4
+argv_blob:
+    .incbin "argv.bin"
+
+    GENERAL_SECTION
     .p2align 4
 oracle:
     .incbin "oracle.bin"
@@ -230,8 +239,9 @@ oracle:
     ldur x10, [ARG_END, #-8]
     sub x10, x10, x9
     ldr w11, [x14, #FILE_NAME]
-    add x11, ORACLE, x11
-    adr x13, oracle + ARGV_OFF + ARGV_LEN
+    adr x13, argv_blob
+    add x11, x13, x11
+    adr x13, argv_blob + ARGV_LEN
     sub x13, x13, x11
     cmp x10, x13
     csel x10, x13, x10, hi
@@ -380,7 +390,8 @@ find_file:
     cmp x11, x15
     b.ne .Lfind_file_done
     ldr w11, [x17, #FILE_NAME]
-    add x11, ORACLE, x11
+    adr x4, argv_blob
+    add x11, x4, x11
     sub x13, x15, #16
     mov x4, #16
     cmp x13, x4

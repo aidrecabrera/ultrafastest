@@ -49,7 +49,7 @@ cross: build/ultrafastest-x86_64-stageA build/ultrafastest-x86_64-stageB \
 build:
 	mkdir -p build
 
-build/x86_64.o: src/ultrafastest_x86_64.S src/oracle.inc src/oracle.bin src/suite.bin | build
+build/x86_64.o: src/ultrafastest_x86_64.S src/oracle.inc src/oracle.bin src/argv.bin src/suite.bin | build
 	$(X86_AS) -c -Isrc -o $@ $<
 
 build/ultrafastest-x86_64-stageA: build/x86_64.o src/linux.ld
@@ -58,7 +58,7 @@ build/ultrafastest-x86_64-stageA: build/x86_64.o src/linux.ld
 build/ultrafastest-x86_64-stageB: build/ultrafastest-x86_64-stageA scripts/build_elf.py
 	$(PYTHON) scripts/build_elf.py $< $@
 
-build/aarch64.o: src/ultrafastest_aarch64.S src/oracle.inc src/oracle.bin src/suite.bin | build
+build/aarch64.o: src/ultrafastest_aarch64.S src/oracle.inc src/oracle.bin src/argv.bin src/suite.bin | build
 	$(ARM_AS) -c -Isrc -o $@ $<
 
 build/ultrafastest-aarch64-stageA: build/aarch64.o src/linux.ld
@@ -67,7 +67,7 @@ build/ultrafastest-aarch64-stageA: build/aarch64.o src/linux.ld
 build/ultrafastest-aarch64-stageB: build/ultrafastest-aarch64-stageA scripts/build_elf.py
 	$(PYTHON) scripts/build_elf.py $< $@
 
-build/ultrafastest-macos-arm64: src/ultrafastest_aarch64.S src/oracle.inc src/oracle.bin src/suite.bin | build
+build/ultrafastest-macos-arm64: src/ultrafastest_aarch64.S src/oracle.inc src/oracle.bin src/argv.bin src/suite.bin | build
 	clang -arch arm64 -Isrc -nostdlib -lSystem -e _main \
 	    -Wl,-dead_strip -Wl,-x -o $@ $<
 

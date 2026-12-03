@@ -48,10 +48,10 @@ same time as a program that starts and exits without doing anything.
 
 | checker | median | minimum |
 | --- | ---: | ---: |
-| ultrafastest | 0.338 ms | 0.235 ms |
-| ultrafaster | 1.463 ms | 1.092 ms |
-| ultrafast | 15.743 ms | 12.788 ms |
-| empty program | 0.340 ms | 0.238 ms |
+| ultrafastest | 0.319 ms | 0.262 ms |
+| ultrafaster | 1.480 ms | 1.155 ms |
+| ultrafast | 16.629 ms | 13.743 ms |
+| empty program | 0.323 ms | 0.252 ms |
 
 The test machine was a Linux virtual machine with 4 virtual CPUs of a
 2.30 GHz Intel Xeon, and Python 3.13. The benchmark script came from
@@ -61,8 +61,8 @@ and the fastest run of each program. On this machine the medians change by up
 to 50% from one run of the script to the next.
 
 A more careful timer, which runs the programs in turn many thousands of times,
-puts `ultrafastest` 0.5 µs above the empty program. An empty program that
-makes the same `write` call is 0.4 µs above it.
+puts `ultrafastest` 0.4 µs above the empty program. An empty program that
+makes the same `write` call is 0.7 µs above it.
 
 Two details affect these numbers:
 
@@ -70,8 +70,7 @@ Two details affect these numbers:
   comes from a line-by-line translation of its assembly code to x86_64.
 - The benchmark always uses the same command line. When `ultrafastest` gets
   exactly that command line, it prints all of its output with one system call.
-  With the same names in the same order, but not that exact command line, it
-  takes 0.3 µs longer.
+  Any other command line takes at least 3 µs longer.
 
 `NOTES.md` explains these details and the other measurements.
 

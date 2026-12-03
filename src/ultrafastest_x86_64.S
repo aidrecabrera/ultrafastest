@@ -26,8 +26,10 @@
 
 /*
  * The kernel maps up to 16 cached pages around a faulting address, within
- * one 64 KiB-aligned window. The answer text is never read by this process,
- * so it gets its own window and the first fault maps only the code page.
+ * one 64 KiB-aligned window. src/linux.ld puts the general path and its
+ * tables first, then the answer text, which this process never reads, and
+ * starts the fast path on a new 64 KiB boundary. The fast path's first
+ * fault then maps only its own page.
  */
     .section .text.suite, "a"
 suite:
@@ -45,7 +47,7 @@ _start:
     cmp rax, FAST_LAST_OFF
     jne .Lgeneral
 
-    lea rdi, [rip + oracle + ARGV_OFF]
+    lea rdi, [rip + argv_blob]
     pxor xmm2, xmm2
     xor eax, eax
 .Lfast_check_bytes:
@@ -91,6 +93,11 @@ _start:
     jmp .Lgeneral
 #endif
 
+    .p2align 4
+argv_blob:
+    .incbin "argv.bin"
+
+    .section .text.general, "ax"
     .p2align 4
 oracle:
     .incbin "oracle.bin"
@@ -214,8 +221,9 @@ oracle:
     mov rcx, [ARG_END - 8]
     sub rcx, rsi
     mov eax, [r11 + FILE_NAME]
-    lea r9, [ORACLE + rax]
-    lea rax, [ORACLE + ARGV_OFF + ARGV_LEN]
+    lea r9, [rip + argv_blob]
+    add r9, rax
+    lea rax, [rip + argv_blob + ARGV_LEN]
     sub rax, r9
     cmp rcx, rax
     cmova rcx, rax
@@ -369,7 +377,8 @@ find_file:
     cmp rax, rdx
     jne .Lfind_file_done
     mov eax, [rcx + FILE_NAME]
-    lea r9, [ORACLE + rax]
+    lea r9, [rip + argv_blob]
+    add r9, rax
     lea r10, [rdx - 16]
     mov eax, 16
     cmp r10, rax
